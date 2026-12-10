@@ -16,7 +16,10 @@ function optionFor(probe, needs) {
   return {
     id: probe.id,
     cost: probe.cost,
-    covers: needs.map(item => Number(probe.reference[item.field] !== null)),
+    covers: needs.map(item => {
+      if (item.kind === 'invariant') return 1;
+      return Number(probe.reference[item.field] !== null);
+    }),
   };
 }
 

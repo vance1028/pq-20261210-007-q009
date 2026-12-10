@@ -1,5 +1,6 @@
 import { agrees, findDisagreement, geometry, interpreted, rawValue } from './encoding.js';
 import { knownObservations, referencesSeen } from '../protocol/coverage.js';
+import { evaluateInvariants } from '../protocol/integrity.js';
 
 const SEARCH_NODE_LIMIT = 250000;
 const LAYOUT_LIMIT = 512;
@@ -93,24 +94,27 @@ export function analyze(plan, record) {
   const domains = plan.fields.map(item => calibrate(item, record.trials));
   const { layouts, complete, visits, overlaps, peakDepth } = enumerate(domains);
   const validation = layouts.length === 1 && complete ? verify(layouts[0], record.trials) : null;
+  const integrity = evaluateInvariants(plan, record.trials);
   const includedProbes = record.trials.map(trial => ({ id: trial.id, role: trial.definition.role }));
   const shortages = domains.flatMap(item => {
     const needs = [];
     if (item.fit < plan.minimum.fit) {
-      needs.push({ field: item.id, role: 'fit', observed: item.fit, need: plan.minimum.fit });
+      needs.push({ kind: 'field', field: item.id, role: 'fit', observed: item.fit, need: plan.minimum.fit });
     }
     const held = knownObservations(record.trials, item.id, 'verify').size;
     if (held < plan.minimum.verify) {
-      needs.push({ field: item.id, role: 'verify', observed: held, need: plan.minimum.verify });
+      needs.push({ kind: 'field', field: item.id, role: 'verify', observed: held, need: plan.minimum.verify });
     }
     return needs;
   });
+  const allShortages = [...shortages, ...integrity.shortages];
   let outcome;
   if (!complete) outcome = 'search-limited';
   else if (!layouts.length) outcome = 'inconsistent';
+  else if (integrity.declared && integrity.status === 'failed') outcome = 'integrity-failed';
   else if (layouts.length > 1) outcome = 'ambiguous';
   else if (validation.mismatches.length) outcome = 'verification-failed';
-  else if (shortages.length) outcome = 'more-evidence';
+  else if (allShortages.length) outcome = 'more-evidence';
   else outcome = 'qualified';
   return {
     outcome,
@@ -126,7 +130,9 @@ export function analyze(plan, record) {
     })),
     layouts,
     search: { complete, visits, overlaps, peakDepth, layoutCount: layouts.length },
-    shortages,
+    shortages: allShortages,
+    fieldShortages: shortages,
+    integrity,
     validation,
   };
 }

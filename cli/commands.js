@@ -5,6 +5,7 @@ import { compareCards, translate, translateFrame } from '../lab/cards.js';
 import { recommend } from '../lab/suggest.js';
 import { explainCandidate, coverageReport } from '../lab/explain.js';
 import { compareWitness } from '../lab/witness.js';
+import { payloadDiagnostic, inspectFrame } from '../lab/diagnostics.js';
 import { acquireTrusted } from '../protocol/acquire.js';
 import { readPlan } from '../protocol/plan.js';
 import { readRecord } from '../protocol/trials.js';
@@ -21,6 +22,8 @@ node cli/main.js --archive DIRECTORY suggest CAPTURE_DIGEST...
 node cli/main.js --archive DIRECTORY coverage CAPTURE_DIGEST...
 node cli/main.js --archive DIRECTORY explain FIELD CANDIDATE CAPTURE_DIGEST...
 node cli/main.js --archive DIRECTORY witness FIELD LEFT RIGHT CAPTURE_DIGEST...
+node cli/main.js --archive DIRECTORY integrity CAPTURE_DIGEST...
+node cli/main.js --archive DIRECTORY inspect-frame CAPTURE_DIGEST FRAME_HEX
 node cli/main.js --archive DIRECTORY issue CAPTURE_DIGEST...
 node cli/main.js --archive DIRECTORY read CARD_DIGEST PAYLOAD_HEX
 node cli/main.js --archive DIRECTORY read-frame CARD_DIGEST BUILD_DIGEST FRAME_HEX
@@ -83,6 +86,16 @@ async function witness(vault, [field, left, right, ...materials]) {
   return compareWitness(plan, record, field, left, right);
 }
 
+async function integrity(vault, materials) {
+  const { plan, record } = await vault.loadTogether(materials);
+  return payloadDiagnostic(plan, record);
+}
+
+async function frameInspection(vault, [capture, frameHex]) {
+  const { plan } = await vault.load(capture);
+  return inspectFrame(plan, frameHex);
+}
+
 async function verifyPackage(vault, [path]) {
   const { proof, card, sources } = verifyTransfer(await readTransfer(path));
   return { proof, card: card.id, sourceCount: sources.length };
@@ -117,6 +130,8 @@ const table = new Map([
   ['coverage', { min: 1, max: 32, execute: coverage }],
   ['explain', { min: 3, max: 34, execute: candidate }],
   ['witness', { min: 4, max: 35, execute: witness }],
+  ['integrity', { min: 1, max: 32, execute: integrity }],
+  ['inspect-frame', { min: 2, max: 2, execute: frameInspection }],
   ['issue', { min: 1, max: 32, execute: (vault, args) => vault.issue(args) }],
   ['read', { min: 2, max: 2, execute: reading }],
   ['read-frame', { min: 3, max: 3, execute: framedReading }],

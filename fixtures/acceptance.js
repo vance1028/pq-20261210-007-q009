@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileBench, fit, held, makePlan } from './bench.js';
+import { compileGuarded, guardedPlan, guardedPayloadFor } from './guarded.js';
+import { response } from '../protocol/wire.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'flowglass-demo-'));
 try {
@@ -61,6 +63,52 @@ try {
   const imported = cliAt(remote, 'import', packageFile);
   assert.equal(imported.card, approved.saved);
   assert.deepEqual(cliAt(remote, 'read', imported.card, baseTrial.payload), reading);
+
+  // 载荷内一致性诊断：旧巡检记录在传输帧之外还携带本地校验字与标识位。
+  const guardedBinary = compileGuarded(directory);
+  const guarded = guardedPlan();
+  const guardedPlanFile = join(directory, 'guarded-plan.json');
+  await writeFile(guardedPlanFile, JSON.stringify(guarded));
+  async function gatherGuarded(probeIds) {
+    const acquired = call('acquire-trusted', guardedBinary, 'guarded-01', guardedPlanFile, ...probeIds);
+    const file = join(directory, acquired.identity + '.json');
+    await writeFile(file, JSON.stringify(acquired.document));
+    return call('submit', guardedPlanFile, file);
+  }
+  const guardedZero = await gatherGuarded(['g-zero']);
+  const zeroDiagnostic = call('integrity', guardedZero.id);
+  assert.equal(zeroDiagnostic.outcome, 'ambiguous');
+  const contested = zeroDiagnostic.readingAttribution.find(item => item.field === 'level');
+  assert.equal(contested.status, 'reading-location-contested');
+  assert.deepEqual(
+    contested.candidates.find(item => item.id === 'level-guard-word').occupiesInvariantStorage,
+    [{ invariant: 'guard-word', kind: 'check' }]);
+  const guardedSuggestion = call('suggest', guardedZero.id);
+  assert.equal(guardedSuggestion.reason, 'distinguish-layouts');
+  assert.ok(guardedSuggestion.probes[0].probe !== 'g-repeat-zero');
+
+  const guardedFit = await gatherGuarded(['g-rise']);
+  const guardedChecks = await gatherGuarded(['g-check-low', 'g-check-high']);
+  const guardedCard = call('issue', guardedZero.id, guardedFit.id, guardedChecks.id);
+  assert.equal(guardedCard.issued, true);
+  const guardedTrial = call('trial', guardedChecks.id, 'g-check-low');
+  const guardedReading = call('read', guardedCard.saved, guardedTrial.payload);
+  assert.equal(guardedReading.payloadIntegrity.status, 'verified');
+  assert.equal(guardedReading.values.find(item => item.field === 'level').numerator, '-170');
+
+  // 只确认传输有效、无法复核载荷的来件不得用于签发读法。
+  const spoiled = Buffer.from(guardedTrial.payload, 'hex');
+  spoiled[0] ^= 1;
+  const reFramed = response(guardedTrial.sequence, spoiled).toString('hex');
+  const frameVerdict = call('inspect-frame', guardedChecks.id, reFramed);
+  assert.equal(frameVerdict.transport, 'valid');
+  assert.equal(frameVerdict.localStatus, 'failed');
+  assert.throws(() => call('read', guardedCard.saved, spoiled.toString('hex')), /PAYLOAD_INTEGRITY/);
+  // 合成载荷与原生台架在同一设置下逐字节一致。
+  const nativePayload = guardedTrial.payload;
+  assert.equal(guardedPayloadFor(guarded.probes.find(p => p.id === 'g-check-low').settings).toString('hex'),
+    nativePayload);
+
   console.log(JSON.stringify({
     outcomes: [ambiguous.outcome, afterFit.outcome, approved.issued && 'qualified'],
     originalLayouts: ambiguous.search.layoutCount,
@@ -70,6 +118,8 @@ try {
     differentPayloads: [baseTrial.payload, secondTrial.payload],
     readerCompatible: diff.readerCompatible,
     portableCardVerified: imported.card === approved.saved,
+    guardedReadingLocation: ['level-real', 'guard-word-is-check-storage'],
+    guardedPayloadRecheck: frameVerdict.localStatus,
   }, null, 2));
 } finally {
   await rm(directory, { recursive: true, force: true });

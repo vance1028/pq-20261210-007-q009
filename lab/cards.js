@@ -1,13 +1,26 @@
 import { analyze } from '../inference/solve.js';
 import { interpreted } from '../inference/encoding.js';
-import { check, digest, fingerprint, label, shape } from '../protocol/rules.js';
+import { check, digest, fingerprint, label, shape, shapeAllowing } from '../protocol/rules.js';
 import { payloadHex } from '../protocol/plan.js';
 import { FRAME_MAX, HEADER_SIZE, readFrame } from '../protocol/wire.js';
 import { bytesFromHex } from '../protocol/rules.js';
+import { verifyPayloadInvariants } from '../protocol/integrity.js';
 
 export const CARD_LIMIT = 24 * 1024;
 
+function invariantDeclarations(plan) {
+  if (!(plan.markers?.length || plan.checks?.length)) return null;
+  return {
+    markers: plan.markers.map(({ id, offset, value }) => ({ id, offset, value })),
+    checks: plan.checks.map(definition => ({
+      id: definition.id, algorithm: definition.algorithm, offset: definition.offset,
+      width: definition.width, endian: definition.endian ?? null, ranges: definition.ranges,
+    })),
+  };
+}
+
 function material(plan, record, materials, layout) {
+  const invariants = invariantDeclarations(plan);
   return {
     schema: 1,
     ...record.identity,
@@ -23,6 +36,7 @@ function material(plan, record, materials, layout) {
       unit: plan.fields.find(item => item.id === field).unit,
       candidate,
     })),
+    ...(invariants ? { invariants } : {}),
   };
 }
 
@@ -37,8 +51,9 @@ export function certify(plan, record, materials) {
 }
 
 export function cardMaterials(document) {
-  shape(document, ['schema', 'device', 'build', 'plan', 'payloadBytes', 'materials', 'trials', 'fields', 'id'],
-    'reading card');
+  const required = ['schema', 'device', 'build', 'plan', 'payloadBytes', 'materials', 'trials', 'fields', 'id'];
+  const allowed = [...required, 'invariants'];
+  shapeAllowing(document, required, allowed, 'reading card');
   check(document.schema === 1, 'INVALID_CARD', 'unsupported card schema');
   label(document.device, 'card device');
   digest(document.id, 'card identity');
@@ -46,7 +61,27 @@ export function cardMaterials(document) {
   digest(document.build, 'card build');
   check(Array.isArray(document.materials) && document.materials.length > 0 &&
     document.materials.length <= 32, 'INVALID_CARD', 'reading card has an invalid material index');
+  if (document.invariants !== undefined) validateCardInvariants(document.invariants);
   return document.materials.map(id => digest(id, 'card material'));
+}
+
+function validateCardInvariants(declarations) {
+  shape(declarations, ['markers', 'checks'], 'card invariants');
+  check(Array.isArray(declarations.markers) && Array.isArray(declarations.checks),
+    'INVALID_CARD', 'card invariants must list markers and checks');
+  const ids = new Set();
+  for (const marker of declarations.markers) {
+    shape(marker, ['id', 'offset', 'value'], 'card marker');
+    check(ids.has(marker.id) === false, 'INVALID_CARD', `duplicate invariant ${marker.id}`);
+    ids.add(marker.id);
+  }
+  for (const definition of declarations.checks) {
+    shape(definition, ['id', 'algorithm', 'offset', 'width', 'endian', 'ranges'], 'card check');
+    check(ids.has(definition.id) === false, 'INVALID_CARD', `duplicate invariant ${definition.id}`);
+    ids.add(definition.id);
+    check(Array.isArray(definition.ranges) && definition.ranges.length > 0, 'INVALID_CARD',
+      `card check ${definition.id} has no covered ranges`);
+  }
 }
 
 export function verifyCard(document, expected) {
@@ -57,10 +92,12 @@ export function verifyCard(document, expected) {
 
 export function translate(plan, card, raw) {
   const payload = payloadHex(raw, plan);
+  enforcePayloadIntegrity(card, payload);
   return {
     card: card.id,
     device: card.device,
     build: card.build,
+    payloadIntegrity: integrityVerdict(card),
     values: card.fields.map(({ field, unit, candidate }) => ({
       field,
       unit,
@@ -78,6 +115,18 @@ export function translateFrame(plan, card, input, expectedBuild) {
     sequence: frame.seq,
     ...translate(plan, card, frame.payload.toString('hex')),
   };
+}
+
+function integrityVerdict(card) {
+  if (!card.invariants) return { declared: false, status: 'not-declared', failures: [] };
+  return { declared: true, status: 'verified', failures: [] };
+}
+
+export function enforcePayloadIntegrity(card, payload) {
+  if (!card.invariants) return;
+  const failures = verifyPayloadInvariants(card.invariants, payload);
+  check(!failures.length, 'PAYLOAD_INTEGRITY',
+    `payload failed local invariants [${failures.map(item => item.invariant).join(',')}]`);
 }
 
 function semanticFields(before, after) {

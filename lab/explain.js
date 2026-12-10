@@ -115,5 +115,6 @@ export function coverageReport(plan, record) {
     remainingCost,
     fields: individual,
     shortages: result.shortages,
+    integrity: result.integrity,
   };
 }

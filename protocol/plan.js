@@ -1,6 +1,9 @@
-import { bytesFromHex, check, fingerprint, index, label, list, readBounded, parse, shape, sortIds, unique } from './rules.js';
+import { bytesFromHex, check, fingerprint, index, label, list, readBounded, parse, shape, shapeAllowing, sortIds, unique } from './rules.js';
 import { CHANNELS, PAYLOAD_MAX, PAYLOAD_MIN } from './wire.js';
 import { checkReferenceIndependence } from './coverage.js';
+import { validateInvariants } from './integrity.js';
+
+const PLAN_KEYS = ['schema', 'id', 'payloadBytes', 'maxCost', 'fields', 'probes', 'minimum', 'markers', 'checks'];
 
 export const PLAN_BYTES = 128 * 1024;
 export const FIELD_LIMIT = 6;
@@ -61,7 +64,8 @@ function probe(item, fieldNames) {
 }
 
 export function validatePlan(document) {
-  shape(document, ['schema', 'id', 'payloadBytes', 'maxCost', 'fields', 'probes', 'minimum'], 'calibration plan');
+  shapeAllowing(document, ['schema', 'id', 'payloadBytes', 'maxCost', 'fields', 'probes', 'minimum'], PLAN_KEYS,
+    'calibration plan');
   check(document.schema === 1, 'INVALID_PLAN', 'only plan schema 1 is supported');
   label(document.id, 'plan ID');
   index(document.payloadBytes, PAYLOAD_MIN, PAYLOAD_MAX, 'payload bytes');
@@ -77,7 +81,8 @@ export function validatePlan(document) {
     index(document.minimum[role], 1, 24, `minimum ${role}`);
   }
   checkReferenceIndependence(probes, fields, document.minimum);
-  return { ...document, fields, probes };
+  const invariants = validateInvariants(document, document.payloadBytes);
+  return { ...document, ...invariants, fields, probes };
 }
 
 export function planIdentity(plan) {

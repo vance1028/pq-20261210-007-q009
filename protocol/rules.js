@@ -23,6 +23,17 @@ export function shape(value, required, context) {
   return value;
 }
 
+export function shapeAllowing(value, required, allowed, context) {
+  check(value && typeof value === 'object' && !Array.isArray(value),
+    'INVALID_DOCUMENT', `${context} must be an object`);
+  const keys = Object.keys(value);
+  const missing = required.filter(key => !Object.hasOwn(value, key));
+  const extra = keys.filter(key => !allowed.includes(key));
+  check(!missing.length && !extra.length, 'INVALID_DOCUMENT',
+    `${context} has missing fields [${missing}] and extra fields [${extra}]`);
+  return value;
+}
+
 export function list(value, low, high, name) {
   check(Array.isArray(value) && value.length >= low && value.length <= high,
     'INVALID_DOCUMENT', `${name} must have ${low} to ${high} entries`);

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { CARD_LIMIT, certify, cardMaterials, verifyCard } from '../lab/cards.js';
 import { validatePlan, planIdentity, PLAN_BYTES } from '../protocol/plan.js';
 import { combineRecords, validateRecord, RECORD_BYTES } from '../protocol/trials.js';
+import { verifyPayloadInvariants } from '../protocol/integrity.js';
 import {
   check, digest, fingerprint, json, parse, readBounded, sha, shape,
 } from '../protocol/rules.js';
@@ -192,9 +193,12 @@ export class EvidenceArchive {
   }
 
   async trial(id, trialName) {
-    const { record } = await this.load(id);
+    const { plan, record } = await this.load(id);
     const trial = record.trials.find(item => item.id === trialName);
     check(trial, 'TRIAL_NOT_FOUND', `capture ${id} has no trial ${trialName}`);
+    const local = plan.checks.length || plan.markers.length
+      ? verifyPayloadInvariants({ markers: plan.markers, checks: plan.checks }, trial.payload)
+      : [];
     return {
       capture: id,
       ...record.identity,
@@ -205,6 +209,9 @@ export class EvidenceArchive {
       trustedReference: trial.definition.reference,
       payload: trial.payload.toString('hex'),
       frame: trial.frame,
+      localIntegrity: !plan.checks.length && !plan.markers.length ? 'not-declared'
+        : local.length ? 'failed' : 'verified',
+      localFailures: local,
       witness: fingerprint({ id: trial.id, frame: trial.frame }),
     };
   }
